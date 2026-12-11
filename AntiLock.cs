@@ -10,7 +10,13 @@ static class AntiLock
     struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr dwExtraInfo; }
 
     [StructLayout(LayoutKind.Sequential)]
-    struct INPUT { public uint type; public MOUSEINPUT mi; }
+    struct KEYBDINPUT { public ushort wVk, wScan; public uint dwFlags, time; public IntPtr dwExtraInfo; }
+
+    [StructLayout(LayoutKind.Explicit)]
+    struct INPUTUNION { [FieldOffset(0)] public MOUSEINPUT mi; [FieldOffset(0)] public KEYBDINPUT ki; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct INPUT { public uint type; public INPUTUNION u; }
 
     [DllImport("user32.dll", SetLastError = true)]
     static extern uint SendInput(uint n, INPUT[] inputs, int size);
@@ -18,18 +24,44 @@ static class AntiLock
     [DllImport("kernel32.dll")]
     static extern uint SetThreadExecutionState(uint flags);
 
-    const uint INPUT_MOUSE = 0, MOUSEEVENTF_MOVE = 0x0001;
+    const uint INPUT_MOUSE = 0, INPUT_KEYBOARD = 1, MOUSEEVENTF_MOVE = 0x0001;
+    const uint KEYEVENTF_KEYUP = 0x0002;
+    const ushort VK_F15 = 0x7E, SCAN_F15 = 0x66;
     const uint ES_CONTINUOUS = 0x80000000, ES_SYSTEM_REQUIRED = 0x1, ES_DISPLAY_REQUIRED = 0x2;
 
     static bool enabled = true;
 
+    static void Send(params INPUT[] inputs)
+    {
+        SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT)));
+    }
+
+    static INPUT Move(int dx)
+    {
+        var i = new INPUT { type = INPUT_MOUSE };
+        i.u.mi.dx = dx; i.u.mi.dwFlags = MOUSEEVENTF_MOVE;
+        return i;
+    }
+
+    static INPUT Key(bool up)
+    {
+        var i = new INPUT { type = INPUT_KEYBOARD };
+        i.u.ki.wVk = VK_F15; i.u.ki.wScan = SCAN_F15; i.u.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+        return i;
+    }
+
     static void Nudge()
     {
-        // Сдвиг на 1 пиксель и обратно через SendInput — это сбрасывает таймер простоя Windows
-        var inputs = new INPUT[2];
-        inputs[0].type = INPUT_MOUSE; inputs[0].mi.dx = 1;  inputs[0].mi.dwFlags = MOUSEEVENTF_MOVE;
-        inputs[1].type = INPUT_MOUSE; inputs[1].mi.dx = -1; inputs[1].mi.dwFlags = MOUSEEVENTF_MOVE;
-        SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
+        // Сдвиг мыши на 1 пиксель и обратно. Между сдвигами пауза: иначе оба события
+        // склеиваются, курсор "не двигался", и RDP-клиент ничего не передаёт на удалённый стол.
+        Send(Move(1));
+        Thread.Sleep(100);
+        Send(Move(-1));
+
+        // Нажатие F15: эту клавишу почти ничто не использует, но RDP-клиент (mstsc)
+        // передаёт её на удалённый рабочий стол, и там тоже сбрасывается таймер простоя.
+        // Скан-код нужен, потому что RDP пересылает именно скан-коды.
+        Send(Key(false), Key(true));
     }
 
     [STAThread]
@@ -69,7 +101,7 @@ static class AntiLock
             toggleItem.Click += (s, e) => toggle();
             tray.DoubleClick += (s, e) => toggle();
 
-            var timer = new System.Windows.Forms.Timer { Interval = 60 * 1000 };
+            var timer = new System.Windows.Forms.Timer { Interval = 30 * 1000 };
             timer.Tick += (s, e) => { if (enabled) Nudge(); };
             timer.Start();
 
