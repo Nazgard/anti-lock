@@ -1,0 +1,3 @@
+# Build output (published via GitHub Releases)
+*.exe
+*.pdb
